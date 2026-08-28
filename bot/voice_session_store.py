@@ -24,6 +24,18 @@ class VoicePresence:
     state: str
 
 
+@dataclass(frozen=True, slots=True)
+class VoiceSessionRecord:
+    """One persisted voice interval, cropped to a requested reporting window."""
+
+    user_id: int
+    channel_name: str
+    state: str
+    started_at: datetime
+    ended_at: datetime
+    ended_reason: str | None
+
+
 class VoiceSessionStore:
     def __init__(self, *, db_path: str, afk_channel_ids: set[int]) -> None:
         self.db_path = Path(db_path)
@@ -151,6 +163,58 @@ class VoiceSessionStore:
             active_member_count=len(members),
             top_members=members,
         )
+
+    async def fetch_session_records(
+        self,
+        *,
+        guild_id: int,
+        start_at: datetime,
+        end_at: datetime,
+    ) -> list[VoiceSessionRecord]:
+        """Return persisted intervals overlapping a reporting window."""
+
+        start_at = start_at.astimezone(UTC)
+        end_at = end_at.astimezone(UTC)
+        now = _utc_now()
+        if end_at <= start_at:
+            return []
+
+        async with self._lock:
+            rows = self._conn().execute(
+                """
+                SELECT user_id, channel_name, state, started_at, ended_at, ended_reason
+                FROM voice_sessions
+                WHERE guild_id = ?
+                  AND started_at < ?
+                  AND COALESCE(ended_at, ?) > ?
+                ORDER BY started_at
+                """,
+                (
+                    guild_id,
+                    _format_time(end_at),
+                    _format_time(now),
+                    _format_time(start_at),
+                ),
+            ).fetchall()
+
+        records: list[VoiceSessionRecord] = []
+        for row in rows:
+            session_start = max(_parse_time(row["started_at"]), start_at)
+            raw_end = row["ended_at"]
+            session_end = min(_parse_time(raw_end) if raw_end else now, end_at, now)
+            if session_end <= session_start:
+                continue
+            records.append(
+                VoiceSessionRecord(
+                    user_id=int(row["user_id"]),
+                    channel_name=str(row["channel_name"]),
+                    state=str(row["state"]),
+                    started_at=session_start,
+                    ended_at=session_end,
+                    ended_reason=row["ended_reason"],
+                )
+            )
+        return records
 
     def _presence_from_channel(
         self,

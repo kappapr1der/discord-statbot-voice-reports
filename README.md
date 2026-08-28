@@ -62,6 +62,9 @@ WEEKLY_REPORT_TIMEZONE=Europe/Moscow
 VOICE_SESSION_TRACKING_ENABLED=true
 VOICE_ACTIVITY_DB_PATH=/data/voice_activity.sqlite3
 AFK_CHANNEL_IDS=123456789012345678
+WEEKLY_ANALYTICS_REPORTS_ENABLED=true
+WEEKLY_ANALYTICS_REPORTS_DIR=/data/weekly_analytics
+WEEKLY_ANALYTICS_RETENTION_WEEKS=52
 ```
 
 Если Statbot выдаёт ключ с другим заголовком, например `X-API-Key`, укажи:
@@ -151,6 +154,31 @@ python -m bot.main
 Автоматический отчёт по умолчанию включается, когда задан `REPORT_CHANNEL_ID`, и отправляется каждое воскресенье в `12:00` по `Europe/Moscow`. В `WEEKLY_REPORT_WEEKDAY` используется формат Python: `0` - понедельник, `6` - воскресенье.
 
 В еженедельном отчёте активное время показывается без AFK, а AFK выводится отдельным блоком.
+
+### Подробный еженедельный архив
+
+Одновременно с воскресным embed бот сохраняет подробный Markdown-отчёт в
+`WEEKLY_ANALYTICS_REPORTS_DIR`. По умолчанию это `/data/weekly_analytics`, то
+есть на VPS файлы лежат в `data/weekly_analytics/` рядом с SQLite-базой и
+переживают пересборку контейнера.
+
+В архиве есть сравнение с прошлой неделей, активность по дням и часам,
+прайм-тайм, топ участников, каналы, устойчивые совместные сессии, длина
+визитов, переходы между каналами и люди, которые появились или вернулись за
+неделю. По умолчанию сохраняется 52 отчёта; задай
+`WEEKLY_ANALYTICS_RETENTION_WEEKS=0`, если историю не нужно автоматически
+чистить.
+
+Для объединения нескольких Discord-аккаунтов одного человека используй
+`ANALYTICS_IDENTITY_ALIASES`:
+
+```env
+ANALYTICS_IDENTITY_ALIASES=111111111111111111=Виталян;222222222222222222=Виталян
+```
+
+Отчёты строятся только по локальной SQLite-истории. Поэтому они продолжают
+сохраняться, если Statbot API недоступен, но не покрывают время до включения
+локального сборщика.
 
 ## Подготовка к своему сбору данных
 

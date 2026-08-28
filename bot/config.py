@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from datetime import time
+from pathlib import Path
 
 from dotenv import load_dotenv
 
@@ -120,6 +121,29 @@ def _parse_int_set_env(name: str) -> set[int]:
     return values
 
 
+def _parse_identity_aliases(raw: str | None) -> dict[int, str]:
+    """Parse `user_id=Display Name;user_id=Display Name` aliases."""
+
+    if not raw:
+        return {}
+
+    aliases: dict[int, str] = {}
+    for item in (part.strip() for part in raw.split(";") if part.strip()):
+        user_id_raw, separator, display_name = item.partition("=")
+        if not separator or not display_name.strip():
+            raise ConfigError(
+                "ANALYTICS_IDENTITY_ALIASES must use user_id=Display Name entries"
+            )
+        try:
+            user_id = int(user_id_raw.strip())
+        except ValueError as exc:
+            raise ConfigError(
+                "ANALYTICS_IDENTITY_ALIASES must start each entry with a Discord ID"
+            ) from exc
+        aliases[user_id] = display_name.strip()
+    return aliases
+
+
 def _parse_csv_env(
     name: str,
     *,
@@ -172,6 +196,10 @@ class Settings:
     voice_session_tracking_enabled: bool
     voice_activity_db_path: str
     afk_channel_ids: set[int]
+    weekly_analytics_reports_enabled: bool
+    weekly_analytics_reports_dir: str
+    weekly_analytics_retention_weeks: int
+    analytics_identity_aliases: dict[int, str]
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -192,6 +220,10 @@ class Settings:
             timeout = float(timeout_raw)
         except ValueError as exc:
             raise ConfigError("STATBOT_REQUEST_TIMEOUT must be a number") from exc
+
+        voice_activity_db_path = (
+            os.getenv("VOICE_ACTIVITY_DB_PATH") or "data/voice_activity.sqlite3"
+        ).strip()
 
         return cls(
             discord_token=_require_env("DISCORD_TOKEN"),
@@ -252,8 +284,23 @@ class Settings:
                 "VOICE_SESSION_TRACKING_ENABLED",
                 default=False,
             ),
-            voice_activity_db_path=(
-                os.getenv("VOICE_ACTIVITY_DB_PATH") or "data/voice_activity.sqlite3"
-            ).strip(),
+            voice_activity_db_path=voice_activity_db_path,
             afk_channel_ids=_parse_int_set_env("AFK_CHANNEL_IDS"),
+            weekly_analytics_reports_enabled=_parse_bool_env(
+                "WEEKLY_ANALYTICS_REPORTS_ENABLED",
+                default=weekly_report_enabled,
+            ),
+            weekly_analytics_reports_dir=(
+                os.getenv("WEEKLY_ANALYTICS_REPORTS_DIR")
+                or str(Path(voice_activity_db_path).parent / "weekly_analytics")
+            ).strip(),
+            weekly_analytics_retention_weeks=_parse_range_env(
+                "WEEKLY_ANALYTICS_RETENTION_WEEKS",
+                default=52,
+                minimum=0,
+                maximum=520,
+            ),
+            analytics_identity_aliases=_parse_identity_aliases(
+                os.getenv("ANALYTICS_IDENTITY_ALIASES")
+            ),
         )

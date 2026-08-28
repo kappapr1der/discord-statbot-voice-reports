@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import date, datetime, time as datetime_time, timedelta
+from datetime import UTC, date, datetime, time as datetime_time, timedelta
 import logging
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -33,6 +33,7 @@ from .statbot_client import (
     StatbotHTTPError,
 )
 from .voice_session_store import VoiceSessionStore
+from .weekly_analytics import completed_week_window, write_weekly_analytics_report
 
 
 LOGGER = logging.getLogger(__name__)
@@ -138,7 +139,10 @@ class VoiceStatsBot(commands.Bot):
         self.tree.add_command(test_report, guild=guild)
         synced = await self.tree.sync(guild=guild)
         LOGGER.info("Synced %s slash commands for guild %s", len(synced), guild.id)
-        if self.settings.weekly_report_enabled:
+        if (
+            self.settings.weekly_report_enabled
+            or self.settings.weekly_analytics_reports_enabled
+        ):
             self.weekly_report_task = asyncio.create_task(self._weekly_report_loop())
 
     async def close(self) -> None:
@@ -218,14 +222,20 @@ class VoiceStatsBot(commands.Bot):
         return target
 
     async def send_weekly_report(self) -> None:
+        guild = self.get_guild(self.settings.guild_id)
+        if guild is None:
+            with suppress(discord.HTTPException):
+                guild = await self.fetch_guild(self.settings.guild_id)
+
+        await self.save_weekly_analytics_report(guild)
+
+        if not self.settings.weekly_report_enabled:
+            return
+
         channel = await self.resolve_report_channel()
         if channel is None:
             LOGGER.warning("Weekly report skipped: REPORT_CHANNEL_ID is not configured")
             return
-
-        guild = self.get_guild(self.settings.guild_id)
-        if guild is None:
-            guild = await self.fetch_guild(self.settings.guild_id)
 
         embed = await build_guild_report_embed(
             self,
@@ -236,6 +246,63 @@ class VoiceStatsBot(commands.Bot):
         )
         await channel.send(embed=embed)
         LOGGER.info("Weekly report sent to channel %s", channel.id)
+
+    async def save_weekly_analytics_report(
+        self,
+        guild: discord.Guild | None,
+    ) -> None:
+        if not self.settings.weekly_analytics_reports_enabled:
+            return
+        if self.voice_sessions is None:
+            LOGGER.warning(
+                "Weekly analytics skipped: local voice session tracking is disabled"
+            )
+            return
+
+        start_at, end_at = completed_week_window(
+            now=datetime.now(UTC),
+            timezone=self.report_timezone(),
+            days=self.settings.weekly_report_days,
+        )
+        try:
+            report_path = await write_weekly_analytics_report(
+                store=self.voice_sessions,
+                guild_id=self.settings.guild_id,
+                start_at=start_at,
+                end_at=end_at,
+                timezone=self.report_timezone(),
+                output_dir=self.settings.weekly_analytics_reports_dir,
+                retention_weeks=self.settings.weekly_analytics_retention_weeks,
+                identity_aliases=self.settings.analytics_identity_aliases,
+                name_resolver=lambda user_id: self._resolve_analytics_member_name(
+                    guild,
+                    user_id,
+                ),
+            )
+        except Exception:
+            LOGGER.exception("Weekly analytics archive failed")
+            return
+        LOGGER.info("Weekly analytics report saved to %s", report_path)
+
+    async def _resolve_analytics_member_name(
+        self,
+        guild: discord.Guild | None,
+        user_id: int,
+    ) -> str:
+        member = guild.get_member(user_id) if guild is not None else None
+        if member is None and guild is not None:
+            with suppress(discord.NotFound, discord.Forbidden, discord.HTTPException):
+                member = await guild.fetch_member(user_id)
+        if member is not None:
+            return member.display_name
+
+        user = self.get_user(user_id)
+        if user is None:
+            with suppress(discord.NotFound, discord.Forbidden, discord.HTTPException):
+                user = await self.fetch_user(user_id)
+        if user is not None:
+            return user.global_name or user.name
+        return f"User {user_id}"
 
     async def resolve_report_channel(
         self,
